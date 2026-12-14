@@ -409,6 +409,8 @@ Make_DoAllVar(GNode *gn)
 
 	if (gn->impliedsrc)
 		Var(IMPSRC_INDEX, gn) = Var(TARGET_INDEX, gn->impliedsrc);
+	if (gn->stem != NULL)
+		Var(PREFIX_INDEX, gn) = gn->stem;
 }
 
 /* Wrapper to call Make_TimeStamp from a forEach loop.	*/

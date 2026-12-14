@@ -159,6 +159,7 @@ struct GNode_ {
     bool is_tmp; 	/* true if the target is a temporary target */
     bool tmp_skipped;	/* tmp target skipped because it is not needed */
     bool tmp_needed;	/* tmp target needed even if it was skipped before */
+    char *stem;		/* set if built by a pattern rule, for $* */
 
     char name[1];	/* The target's name */
 };

@@ -177,6 +177,7 @@ Targ_mk_node(const char *name, const char *ename,
 	gn->is_tmp = false;
 	gn->tmp_skipped = false;
 	gn->tmp_needed = false;
+	gn->stem = NULL;
 
 #ifdef STATS_GN_CREATION
 	STAT_GN_COUNT++;

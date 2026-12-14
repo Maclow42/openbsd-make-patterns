@@ -758,6 +758,8 @@ expand_children_from_pattern(GNode *gn)
 		 * node and add it to the parent children list. */
 		Targ_BuildFromPattern(gn, matching, stem, stem_len);
 
+		gn->stem = Str_dupi(stem, stem + stem_len);
+
 		/* A node created from a pattern and built by a pattern rule
 		 * is an intermediate file. If the rule gives it nothing to
 		 * do, then this is a final target, which must not be
