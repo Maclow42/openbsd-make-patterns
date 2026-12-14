@@ -254,7 +254,8 @@ expand_pattern(const char *src, size_t src_len,
 	*result = emalloc(result_len + 1);
 	memcpy(*result, src, prefix_len);
 	memcpy(*result + prefix_len, pattern_value, pattern_value_len);
-	memcpy(*result + prefix_len + pattern_value_len, percent + 1, suffix_len);
+	memcpy(*result + prefix_len + pattern_value_len, percent + 1,
+		suffix_len);
 	(*result)[result_len] = '\0';
 	*eresult = *result + result_len;
 }
@@ -318,7 +319,8 @@ Targ_CreateNodeFromPattern(GNode *rule_gn, const char *expanded_name,
 	{
 		if (DEBUG(PATTERN))
 			printf("Node %.*s already exists, returning it\n",
-			    (int)(expanded_ename - expanded_name), expanded_name);
+			    (int)(expanded_ename - expanded_name),
+			    expanded_name);
 		return new_gn;
 	}
 
@@ -444,26 +446,64 @@ match_pattern(const char *name, const char *pattern)
 	    memcmp(name + name_len - suffix_len, percent + 1, suffix_len) == 0;
 }
 
-/*-
- *-----------------------------------------------------------------------
- * Targ_FindPatternMatchingNode --
- *	Search the pattern rules for the one whose target matches the
- *	name of gnode_from with the shortest stem. The rule that
- *	required gnode_from is skipped, with its redefinitions,
- *	so that a rule like "%: %.c" does not chain on itself.
- *	A file named like a pattern, e.g. "file-%.in", is made by its
- *	own rule, with "%" as the stem.
- *
- * Returns:
- *	The matching GNode, or NULL if no match found.
- *	On a match, *stem and *stem_len are set to the part of the name
- *	that matched the '%' (*stem points into gnode_from->name, and
- *	*stem_len can be 0, e.g. "lib%.a" matching "lib.a").
- *-----------------------------------------------------------------------
- */
-GNode *
-Targ_FindPatternMatchingNode(const GNode *gnode_from, const char **stem,
-    size_t *stem_len)
+/* Does name exist, or ought to exist: a target, a prerequisite of a
+ * target that is not a pattern rule, or a file found on the path? */
+static bool
+ought_to_exist(const char *name)
+{
+	GNode *gn;
+	LstNode ln;
+	char *path;
+
+	if ((gn = Targ_FindNode(name, TARG_NOCREATE)) != NULL) {
+		/* A target, or a prerequisite of a target that is
+		 * not a pattern rule */
+		if (gn->type & OP_OPMASK)
+			return true;
+		for (ln = Lst_First(&gn->parents); ln != NULL;
+		    ln = Lst_Adv(ln))
+			if (!is_pattern(Lst_Datum(ln)))
+				return true;
+	}
+
+	if ((path = Dir_FindFile(name, defaultPath)) == NULL)
+		return false;
+
+	free(path);
+
+	return true;
+}
+
+/* Do all prerequisites of rule, with % replaced by stem, ought to exist? */
+static bool
+prerequisites_ought_to_exist(const GNode *rule, const char *stem,
+    size_t stem_len)
+{
+	LstNode ln;
+	GNode *child;
+	char *expanded_name;
+	char *expanded_ename;
+
+	for (ln = Lst_First(&rule->children); ln != NULL; ln = Lst_Adv(ln)) {
+		child = Lst_Datum(ln);
+		expand_pattern(child->name, strlen(child->name),
+		    stem, stem_len, &expanded_name, &expanded_ename);
+		if (!ought_to_exist(expanded_name)) {
+			free(expanded_name);
+			return false;
+		}
+		free(expanded_name);
+	}
+
+	return true;
+}
+
+/* Search the rule matching gnode_from with the shortest stem, first
+ * wins a tie. With check_prerequisites, only among the rules whose
+ * prerequisites ought to exist. */
+static const struct pattern *
+find_best_rule(const GNode *gnode_from, bool check_prerequisites,
+    const char **stem, size_t *stem_len)
 {
 	const char *name = gnode_from->name;
 	const struct pattern *pat;
@@ -471,10 +511,8 @@ Targ_FindPatternMatchingNode(const GNode *gnode_from, const char **stem,
 	size_t i;
 	const struct pattern *best_pattern = NULL;
 	size_t best_presuf_len = 0;
-
-	/* If no pattern GNode exists we do not try to search one */
-	if (npatterns == 0)
-		return NULL;
+	const char *curr_stem;
+	size_t curr_len;
 
 	name_len = strlen(name);
 
@@ -504,9 +542,17 @@ Targ_FindPatternMatchingNode(const GNode *gnode_from, const char **stem,
 		    pat->suffix_len) != 0)
 			continue;
 
+		curr_stem = name + pat->prefix_len;
+		curr_len = name_len - pat->prefix_len - pat->suffix_len;
+
+		/* Skip a rule whose prerequisites cannot be found */
+		if (check_prerequisites &&
+		    !prerequisites_ought_to_exist(pat->gn, curr_stem, curr_len))
+			continue;
+
 		/* Found a match, the best one so far (shortest stem) */
-		*stem = name + pat->prefix_len;
-		*stem_len = name_len - pat->prefix_len - pat->suffix_len;
+		*stem = curr_stem;
+		*stem_len = curr_len;
 		best_presuf_len = pat->prefix_len + pat->suffix_len;
 		best_pattern = pat;
 
@@ -515,6 +561,47 @@ Targ_FindPatternMatchingNode(const GNode *gnode_from, const char **stem,
 			break;
 	}
 
+	return best_pattern;
+}
+
+/*-
+ *-----------------------------------------------------------------------
+ * Targ_FindPatternMatchingNode --
+ *	Search the pattern rules for the one whose target matches the
+ *	name of gnode_from with the shortest stem, as in GNU make:
+ *	the first such rule whose prerequisites exist or ought to
+ *	exist (a file on the path, or a name given outside pattern
+ *	rules), or if there is none, the first one, whose
+ *	prerequisites may then be made by other pattern rules
+ *	(chaining). The rule that required gnode_from is skipped,
+ *	with its redefinitions, so that a rule like "%: %.c" does not
+ *	chain on itself.
+ *	A file named like a pattern, e.g. "file-%.in", is made by its
+ *	own rule, with "%" as the stem.
+ *
+ * Returns:
+ *	The matching GNode, or NULL if no match found.
+ *	On a match, *stem and *stem_len are set to the part of the name
+ *	that matched the '%' (*stem points into gnode_from->name, and
+ *	*stem_len can be 0, e.g. "lib%.a" matching "lib.a").
+ *-----------------------------------------------------------------------
+ */
+GNode *
+Targ_FindPatternMatchingNode(const GNode *gnode_from, const char **stem,
+    size_t *stem_len)
+{
+	const struct pattern *pat;
+	const struct pattern *best_pattern = NULL;
+	size_t i;
+
+	/* If no pattern GNode exists we do not try to search one */
+	if (npatterns == 0)
+		return NULL;
+
+	best_pattern = find_best_rule(gnode_from, true, stem, stem_len);
+	if (best_pattern == NULL)
+		best_pattern = find_best_rule(gnode_from, false, stem,
+		    stem_len);
 	if (best_pattern == NULL)
 		return NULL;
 
